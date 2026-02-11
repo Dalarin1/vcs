@@ -1,6 +1,7 @@
 #include "commit.hpp"
 #include <set>
 #include <unordered_map>
+
 /*
 .shit
     HEAD <- id текущего коммита
@@ -15,50 +16,85 @@
         ...
 */
 
-// const fs::path current_path = fs::current_path();
-// const fs::path shit_dir = current_path / ".shit";
-// const fs::path objects_dir = shit_dir / "objects";
-// const fs::path versions_dir = shit_dir / "versions";
-// const fs::path commits_dir = shit_dir / "commits";
-// const fs::path diffs_dir = shit_dir / "diffs";
-// const fs::path head_file = shit_dir / "HEAD.txt";
-// const fs::path index_file = shit_dir / "index.txt";
-
 void vcshit_init(const std::string &dir) {
     if (fs::exists(shit_dir)) {
         std::cerr << ".shit already exists!\n";
         return;
     }
 
-    // fs::create_directories(versions_dir);
     fs::create_directories(objects_dir);
     fs::create_directories(commits_dir);
     fs::create_directories(diffs_dir);
 
     std::ofstream(head_file) << "";
     std::ofstream(index_file) << "";
+    std::ofstream(stage_file) << "";
 }
 
 void vcshit_add_file(const std::string &filename) {
     std::string buffer = "";
-    std::fstream index = std::fstream(index_file, std::ios::in | std::ios::binary);
-    if (!index) {
-        std::cerr << "Error while opening index" << index_file << std::endl;
+    std::fstream stage = std::fstream(stage_file, std::ios::in | std::ios::binary);
+    if (!stage) {
+        std::cerr << "Error while opening stage file" << stage_file << std::endl;
         return;
     }
 
-    while (std::getline(index, buffer)) {
+    while (std::getline(stage, buffer)) {
         if (buffer == filename) {
             std::cout << "File already added" << std::endl;
             return;
         }
     }
 
-    index = std::fstream(index_file, std::ios::out | std::ios::app);
-    if (index) {
-        index << filename << std::endl;
+    stage = std::fstream(stage_file, std::ios::out | std::ios::app);
+    if (stage) {
+        stage << filename << std::endl;
     }
 
+    return;
+}
+
+void vcshit_stage(const std::string &filename) {
+    std::string buffer = "";
+    std::fstream stage =
+        std::fstream(stage_file, std::ios::in | std::ios::out | std::ios::binary);
+    if (!stage) {
+        std::cerr << "Error while opening stage file" << stage_file << std::endl;
+        return;
+    }
+    while (std::getline(stage, buffer)) {
+        if (buffer == filename) {
+            std::cout << "File already staged" << std::endl;
+            return;
+        }
+    }
+    stage << filename << std::endl;
+    return;
+}
+
+void vcshit_unstage(const std::string &filename) {
+    std::string buffer = "";
+    std::vector<std::string> lines;
+    std::fstream stage = std::fstream(stage_file, std::ios::in | std::ios::binary);
+    if (!stage) {
+        std::cerr << "Error while opening stage file" << stage_file << std::endl;
+        return;
+    }
+    while (std::getline(stage, buffer)) {
+        if (buffer == filename) {
+            continue;
+        }
+        lines.push_back(buffer);
+    }
+    stage.close();
+    stage = std::fstream(stage_file, std::ios::out | std::ios::trunc | std::ios::binary);
+    if (!stage) {
+        std::cerr << "Error while opening stage file" << stage_file << std::endl;
+        return;
+    }
+    for (const auto &line : lines) {
+        stage << line << std::endl;
+    }
     return;
 }
 
@@ -235,11 +271,12 @@ void vcshit_status() {
     std::vector<fs::path> deleted;
     std::vector<fs::path> added;
     std::vector<fs::path> modified;
-    
+
     Commit latest;
     if (!latest.load_from_file(commits_dir / (get_current_commit_id() + ".bin"))) {
-        std::cerr << "Error: unable to load commit " << commits_dir / (get_current_commit_id() + ".bin") << std::endl;
-        return ;
+        std::cerr << "Error: unable to load commit "
+                  << commits_dir / (get_current_commit_id() + ".bin") << std::endl;
+        return;
     }
 
     std::unordered_map<fs::path, std::string> latest_file_hash;
