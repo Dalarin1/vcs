@@ -82,7 +82,7 @@ bool decompress_file(const fs::path &src, const fs::path &dest) {
     z_stream stream = {0};
 
     std::ifstream src_file = std::ifstream(src, std::ios::binary);
-    std::ofstream dest_file = std::ofstream(dest, std::ios::binary);
+    std::ofstream dest_file = std::ofstream(dest, std::ios::trunc | std::ios::binary);
 
     if (!src_file.is_open() || !dest_file.is_open()) {
         std::cerr << "Failed to open files!\n";

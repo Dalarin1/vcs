@@ -152,61 +152,6 @@ inline void vcshit_print_commit(const std::string &id) {
     commit.print();
 }
 
-void vcshit_revert(const std::string &target_commit_id) {
-
-    fs::path target_commit_path = commits_dir / (target_commit_id + ".bin");
-    if (!fs::exists(target_commit_path)) {
-        std::cerr << "Error: Commit " << target_commit_id << " not found" << std::endl;
-        return;
-    }
-
-    Commit target;
-    if (!target.load_from_file(target_commit_path)) {
-        std::cerr << "Error: cannot load commit from file " << target_commit_path
-                  << std::endl;
-        // return;
-    }
-
-    /* удалить все файлы из текущей директории */
-    for (auto &path : fs::recursive_directory_iterator(current_path)) {
-        if (path.path().string().find(".shit") != std::string::npos)
-            continue;
-        try {
-            fs::remove_all(path);
-        } catch (const fs::filesystem_error &e) {
-            std::cerr << "Cannot remove " << path << ": " << e.what() << "\n";
-        }
-    }
-
-    /* восстановить файлы из коммита target_commit */
-    for (auto &f : target.tracked_files) {
-        fs::path dest_path = current_path / f.path;
-        fs::create_directories(dest_path.parent_path());
-
-        fs::path obj_path = objects_dir / f.hash;
-        if (!fs::exists(obj_path)) {
-            std::cerr << "Missing object for file " << f.path << " (" << f.hash << ")"
-                      << std::endl;
-            continue;
-        }
-
-        if (!decompress_file(obj_path, dest_path)) {
-            std::cerr << "Failed to restore file " << f.path << std::endl;
-        }
-    }
-
-    /* Обновляем HEAD */
-    std::ofstream(head_file, std::ios::trunc) << target_commit_id;
-
-    /* Пересобираем index.txt */
-    std::ofstream(index_file, std::ios::trunc).close();
-    std::ofstream idx(index_file);
-    for (auto &f : target.tracked_files)
-        idx << f.path << "\n";
-
-    std::cout << "Reverted to commit " << target_commit_id << std::endl;
-}
-
 void resolve_add(const std::string &filename) {
     // shit add .
     if (filename == ".") {
@@ -266,10 +211,9 @@ void vcshit_status() {
     }
     std::unordered_map<std::string, std::string> prev_commit_lookup;
     latest.get_tracked_files_hash_lookup(prev_commit_lookup);
-    
+
     update_working_directory_state(tracked_files, staged_files, all_files,
-                                       prev_commit_lookup);
-    
+                                   prev_commit_lookup);
 
     Commit mock_commit;
     update_commit_diff_state(mock_commit, tracked_files, staged_files, prev_commit_lookup,
@@ -316,14 +260,15 @@ void vcshit_restore_file(const std::string &filename) {
         std::cerr << "Error: unable to load commit " << current_commit_id << std::endl;
         return;
     }
-    if(!cc.parent_id.empty()) cc.load_from_file(commits_dir / (cc.parent_id + ".bin"));
+    if (!cc.parent_id.empty())
+        cc.load_from_file(commits_dir / (cc.parent_id + ".bin"));
 
     auto it = std::find_if(cc.tracked_files.begin(), cc.tracked_files.end(),
                            [&](const CommitFile &cf) { return cf.path == filename; });
 
     if (it == cc.tracked_files.end()) {
-        std::cerr << "Error: file \"" << filename
-                  << "\" not found in commit " << current_commit_id << std::endl;
+        std::cerr << "Error: file \"" << filename << "\" not found in commit "
+                  << current_commit_id << std::endl;
         return;
     }
 
@@ -338,8 +283,8 @@ void vcshit_restore_file(const std::string &filename) {
         std::error_code ec;
         fs::create_directories(dst.parent_path(), ec);
         if (ec) {
-            std::cerr << "Error: cannot create directories for " << dst
-                      << " (" << ec.message() << ")\n";
+            std::cerr << "Error: cannot create directories for " << dst << " ("
+                      << ec.message() << ")\n";
             return;
         }
     }
@@ -348,6 +293,112 @@ void vcshit_restore_file(const std::string &filename) {
         std::cerr << "Error: cannot decompress " << src << " → " << dst << std::endl;
         return;
     }
+}
+
+void vcshit_restore_file(const std::string &filename, const std::string &commit_id) {
+    Commit c;
+    if (!c.load_from_file(commits_dir / (commit_id + ".bin"))) {
+        std::cerr << ANSI_RED << "Error" << ANSI_RESET << ": unable to load commit "
+                  << commit_id << std::endl;
+        return;
+    }
+
+    auto it =
+        std::find_if(c.tracked_files.begin(), c.tracked_files.end(),
+                     [&filename](const CommitFile &cf) { return cf.path == filename; });
+    if (it == c.tracked_files.end()) {
+        std::cerr << ANSI_RED << "Error" << ANSI_RESET << ": file " << filename
+                  << " was not tracked in commit " << commit_id << std::endl;
+        return;
+    }
+
+    const fs::path src = objects_dir / it->hash;
+    const fs::path dst = current_path / filename;
+
+    if (!fs::exists(src)) {
+        std::cerr << "Error: object file " << src << " not found.\n";
+        return;
+    }
+    if (dst.has_parent_path()) {
+        std::error_code ec;
+        fs::create_directories(dst.parent_path(), ec);
+        if (ec) {
+            std::cerr << "Error: cannot create directories for " << dst << " ("
+                      << ec.message() << ")\n";
+            return;
+        }
+    }
+
+    if (!decompress_file(src, dst)) {
+        std::cerr << "Error: cannot decompress " << src << " → " << dst << std::endl;
+        return;
+    }
+}
+
+void vcshit_revert(const std::string &commit_id, bool preserve_files = true) {
+    if (preserve_files) {
+        Commit c;
+        c.id = "revert";
+        c.parent_id = get_current_commit_id();
+
+        for (const auto &entry : fs::recursive_directory_iterator(current_path)) {
+            if (entry.path().string().find(".shit") != std::string::npos)
+                continue;
+            c.tracked_files.emplace_back(
+                fs::relative(entry.path(), current_path).string(),
+                xxhash_file(entry.path()));
+            compress_file(entry.path(), objects_dir / c.tracked_files.back().hash);
+        }
+        c.write_to_file(commits_dir / (c.id + ".bin"));
+    }
+
+    fs::path target_commit_path = commits_dir / (commit_id + ".bin");
+    if (!fs::exists(target_commit_path)) {
+        std::cerr << "Error: Commit " << commit_id << " not found" << std::endl;
+        return;
+    }
+
+    Commit target;
+    if (!target.load_from_file(target_commit_path)) {
+        std::cerr << "Error: cannot load commit from file " << target_commit_path
+                  << std::endl;
+        return;
+    }
+
+    for (auto &path : fs::recursive_directory_iterator(current_path)) {
+        if (path.path().string().find(".shit") != std::string::npos)
+            continue;
+        try {
+            fs::remove_all(path);
+        } catch (const fs::filesystem_error &e) {
+            std::cerr << "Cannot remove " << path << ": " << e.what() << "\n";
+        }
+    }
+
+    for (auto &f : target.tracked_files) {
+        fs::path dest_path = current_path / f.path;
+        fs::create_directories(dest_path.parent_path());
+
+        fs::path obj_path = objects_dir / f.hash;
+        if (!fs::exists(obj_path)) {
+            std::cerr << "Missing object for file " << f.path << " (" << f.hash << ")"
+                      << std::endl;
+            continue;
+        }
+
+        if (!decompress_file(obj_path, dest_path)) {
+            std::cerr << "Failed to restore file " << f.path << std::endl;
+        }
+    }
+
+    std::ofstream(head_file, std::ios::trunc) << commit_id;
+
+    std::ofstream(index_file, std::ios::trunc).close();
+    std::ofstream idx(index_file);
+    for (auto &f : target.tracked_files)
+        idx << f.path << "\n";
+
+    std::cout << "Reverted to commit " << commit_id << std::endl;
 }
 
 /* TODO */
@@ -395,7 +446,7 @@ int main(int argc, char *argv[]) {
                 vcshit_revert(std::string(argv[2]));
                 return 0;
             }
-            std::cerr << "Need to specify version";
+            std::cerr << "Need to specify commit id";
         }
         if (arg1 == "compress") {
             if (argc > 3) {
@@ -431,8 +482,13 @@ int main(int argc, char *argv[]) {
             vcshit_status();
             return 0;
         }
-        if(arg1 == "restore"){
-            vcshit_restore_file(std::string(argv[2]));
+        if (arg1 == "restore") {
+            if (argc == 3) {
+                vcshit_restore_file(std::string(argv[2]));
+            }
+            if (argc == 4) {
+                vcshit_restore_file(std::string(argv[2]), std::string(argv[3]));
+            }
             return 0;
         }
         if (arg1 == "-h") {
