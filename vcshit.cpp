@@ -164,7 +164,7 @@ void vcshit_revert(const std::string &target_commit_id) {
     if (!target.load_from_file(target_commit_path)) {
         std::cerr << "Error: cannot load commit from file " << target_commit_path
                   << std::endl;
-        return;
+        // return;
     }
 
     /* удалить все файлы из текущей директории */
@@ -252,93 +252,101 @@ bool inline vcshit_compress(const char *src, const char *dest) {
 }
 
 void vcshit_status() {
-    auto all_files = std::set<fs::path>();
-    for (auto &entry : fs::recursive_directory_iterator(current_path)) {
-        if (fs::is_directory(entry.path())) {
-            continue;
-        }
-        if (entry.path().string().find(".shit") != std::string::npos) {
-            continue;
-        }
-        all_files.emplace(fs::relative(entry.path(), current_path));
-    }
-
-    auto t_v = get_tracked_files();
-    std::set<fs::path> tracked_files = std::set<fs::path>();
-    for (auto &f : t_v)
-        tracked_files.emplace(f);
-
-    std::vector<fs::path> deleted;
-    std::vector<fs::path> added;
-    std::vector<fs::path> modified;
+    auto all_files = collect_all_files(current_path);
+    auto tracked_files = get_tracked_files();
+    auto staged_files = get_staged_files();
 
     Commit latest;
-    if (!latest.load_from_file(commits_dir / (get_current_commit_id() + ".bin"))) {
-        std::cerr << "Error: unable to load commit "
-                  << commits_dir / (get_current_commit_id() + ".bin") << std::endl;
+    if (!get_current_commit_id().empty()) {
+        if (!latest.load_from_file(commits_dir / (get_current_commit_id() + ".bin"))) {
+            std::cerr << "Error: unable to load commit "
+                      << commits_dir / (get_current_commit_id() + ".bin") << std::endl;
+            // return;
+        }
+    }
+    std::unordered_map<std::string, std::string> prev_commit_lookup;
+    latest.get_tracked_files_hash_lookup(prev_commit_lookup);
+    
+    update_working_directory_state(tracked_files, staged_files, all_files,
+                                       prev_commit_lookup);
+    
+
+    Commit mock_commit;
+    update_commit_diff_state(mock_commit, tracked_files, staged_files, prev_commit_lookup,
+                             current_path, objects_dir, diffs_dir);
+
+    if (staged_files.size() > 0) {
+        std::cout << "Staged to commit: ";
+        for (const auto &file : staged_files) {
+            std::cout << "\t" << ANSI_GREEN << file << ANSI_RESET << "\n";
+        }
+    }
+    if (mock_commit.added_files.size() > 0) {
+        std::cout << "Unstaged Added files: ";
+        for (const auto &file : mock_commit.added_files) {
+            if (staged_files.find(file) == staged_files.end())
+                std::cout << "\t" << ANSI_RED << file << ANSI_RESET << "\n";
+        }
+    }
+    if (mock_commit.deleted_files.size() > 0) {
+        std::cout << "Unstaged Deleted files: ";
+        for (const auto &file : mock_commit.added_files) {
+            if (staged_files.find(file) == staged_files.end())
+                std::cout << "\t" << ANSI_RED << file << ANSI_RESET << "\n";
+        }
+    }
+    if (mock_commit.modified_files.size() > 0) {
+        std::cout << "Unstaged Modified files: ";
+        for (const auto &file : mock_commit.added_files) {
+            if (staged_files.find(file) == staged_files.end())
+                std::cout << "\t" << ANSI_RED << file << ANSI_RESET << "\n";
+        }
+    }
+}
+
+void vcshit_restore_file(const std::string &filename) {
+    const std::string current_commit_id = get_current_commit_id();
+    if (current_commit_id.empty()) {
+        std::cerr << "Error: HEAD not found — no commits exist.\n";
         return;
     }
 
-    std::unordered_map<fs::path, std::string> latest_file_hash;
-    for (auto &cf : latest.tracked_files) {
-        latest_file_hash[cf.path] = cf.hash;
+    Commit cc;
+    if (!cc.load_from_file(commits_dir / (current_commit_id + ".bin"))) {
+        std::cerr << "Error: unable to load commit " << current_commit_id << std::endl;
+        return;
     }
-    fs::path rel;
-    for (auto &i : all_files) {
-        rel = fs::relative(i, current_path);
-        if (tracked_files.count(rel) == 0) {
-            added.push_back(i);
-            continue;
-        }
-        // for (auto &file : latest.tracked_files) {
-        //     if (file.path == fs::relative(i, current_path) &&
-        //         file.hash != xxhash_file(i)) {
-        //         modified.push_back(fs::relative(i, current_path));
-        //         break;
-        //     }
-        // }
-        if (xxhash_file(i) != latest_file_hash[rel]) {
-            modified.push_back(rel);
-        }
+    if(!cc.parent_id.empty()) cc.load_from_file(commits_dir / (cc.parent_id + ".bin"));
+
+    auto it = std::find_if(cc.tracked_files.begin(), cc.tracked_files.end(),
+                           [&](const CommitFile &cf) { return cf.path == filename; });
+
+    if (it == cc.tracked_files.end()) {
+        std::cerr << "Error: file \"" << filename
+                  << "\" not found in commit " << current_commit_id << std::endl;
+        return;
     }
-    for (auto &i : tracked_files) {
-        rel = fs::relative(i, current_path);
-        if (all_files.count(rel) == 0) {
-            deleted.push_back(rel);
+
+    const fs::path src = objects_dir / it->hash;
+    const fs::path dst = current_path / filename;
+
+    if (!fs::exists(src)) {
+        std::cerr << "Error: object file " << src << " not found.\n";
+        return;
+    }
+    if (dst.has_parent_path()) {
+        std::error_code ec;
+        fs::create_directories(dst.parent_path(), ec);
+        if (ec) {
+            std::cerr << "Error: cannot create directories for " << dst
+                      << " (" << ec.message() << ")\n";
+            return;
         }
     }
 
-    /* Вывести предложения в консоль */
-    if (added.size() > 0) {
-        std::cout << "Found " << added.size()
-                  << " new files. Run command below to add them to index:\n";
-        std::cout << "shit add <file>\n";
-        for (auto &i : added) {
-            std::cout << "  " << ANSI_RED << fs::relative(i, current_path) << ANSI_RESET
-                      << '\n';
-        }
-        std::cout << std::endl;
-    }
-    if (deleted.size() > 0) {
-        std::cout << "Found " << deleted.size()
-                  << " files was deleted. Run command below to delete them from index:\n";
-        std::cout << "shit delete <file>\n";
-        for (auto &i : deleted) {
-            std::cout << "  " << ANSI_RED << fs::relative(i, current_path) << ANSI_RESET
-                      << '\n';
-        }
-        std::cout << std::endl;
-    }
-    if (modified.size() > 0) {
-        std::cout << "Found " << modified.size() << " modified files.\n";
-        std::cout << "(run \"shit commit <author> <message>\" to apply changes)\n";
-        std::cout << "NOT_YET_IMPLEMENTED (run \"shit restore <filename>\" to discard "
-                     "changes)\n";
-        for (auto &i : modified) {
-            std::cout << "  " << ANSI_RED << fs::relative(i, current_path) << ANSI_RESET
-                      << '\n';
-        }
-        std::cout << std::endl;
+    if (!decompress_file(src, dst)) {
+        std::cerr << "Error: cannot decompress " << src << " → " << dst << std::endl;
+        return;
     }
 }
 
@@ -421,6 +429,10 @@ int main(int argc, char *argv[]) {
 
         if (arg1 == "status") {
             vcshit_status();
+            return 0;
+        }
+        if(arg1 == "restore"){
+            vcshit_restore_file(std::string(argv[2]));
             return 0;
         }
         if (arg1 == "-h") {

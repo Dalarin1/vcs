@@ -1,11 +1,14 @@
+#ifndef COMMIT_HPP
+#define COMMIT_HPP
+
 #include "diff2.hpp"
 #include "utils copy.hpp"
 #include <ctime>
 #include <filesystem>
 #include <set>
 #include <string>
-#include <unordered_set>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 const fs::path current_path = fs::current_path();
@@ -37,6 +40,12 @@ struct CommitFileChange {
     std::string hash_before;
     std::string hash_after;
     std::vector<DiffOp> diff_ops;
+
+    CommitFileChange() = default;
+    CommitFileChange(std::string p, std::string h_b, std::string h_a,
+                     std::vector<DiffOp> diffs)
+        : path(std::move(p)), hash_before(std::move(h_b)), hash_after(std::move(h_a)),
+          diff_ops(std::move(diffs)) {}
 
     static bool _elem_writer(const CommitFileChange &cfc, std::ofstream &file) {
         return (write_string_to_file(cfc.path, file) &&
@@ -139,39 +148,77 @@ struct Commit {
 
     bool load_from_file(fs::path path) {
         std::ifstream file(path, std::ios::binary);
-        if (!file) {
+        if (!file || !file.is_open()) {
+            std::cerr << "Error: cannot open file " << path << std::endl;
             return false;
         }
 
         id = path.filename().string();
 
         if (!read_string_from_file(parent_id, file)) {
+            std::cerr << "Error: cannot read parent_id from file " << path << std::endl;
             return false;
         }
         if (!read_string_from_file(author, file)) {
+            std::cerr << "Error: cannot read author from file " << path << std::endl;
             return false;
         }
         if (!read_string_from_file(message, file)) {
+            std::cerr << "Error: cannot read message from file " << path << std::endl;
             return false;
         }
 
         if (!file.read(reinterpret_cast<char *>(&timestamp), sizeof(time_t))) {
+            std::cerr << "Error: cannot read timestamp from file " << path << std::endl;
             return false;
         }
 
-        if (!read_vector_from_file(tracked_files, file, CommitFile::_elem_reader)) {
+        try {
+            if (!read_vector_from_file(tracked_files, file, CommitFile::_elem_reader)) {
+                std::cerr << "Error: cannot read vector tracked_files from file " << path
+                          << std::endl;
+                return false;
+            }
+        } catch (...) {
+            std::cerr << "Exception: cannot read vector tracked_files from file " << path
+                      << std::endl;
             return false;
         }
 
-        if (!read_vector_from_file(added_files, file, read_string_from_file)) {
-            return false;
-        }
-        if (!read_vector_from_file(deleted_files, file, read_string_from_file)) {
+        try {
+            if (!read_vector_from_file(added_files, file, read_string_from_file)) {
+                std::cerr << "Error: cannot read vector added_files from file " << path
+                          << std::endl;
+                return false;
+            }
+        } catch (...) {
+            std::cerr << "Exception: cannot read vector added_files from file " << path
+                      << std::endl;
             return false;
         }
 
-        if (!read_vector_from_file(modified_files, file,
-                                   CommitFileChange::_elem_reader)) {
+        try {
+            if (!read_vector_from_file(deleted_files, file, read_string_from_file)) {
+                std::cerr << "Error: cannot read vector deleted_files from file " << path
+                          << std::endl;
+                return false;
+            }
+        } catch (...) {
+            std::cerr << "Exception: cannot read vector deleted_files from file " << path
+                      << std::endl;
+            return false;
+        }
+
+        try {
+            if (!read_vector_from_file(modified_files, file,
+                                       CommitFileChange::_elem_reader)) {
+                std::cerr << "Error: cannot read vector modified_files from file " << path
+                          << std::endl;
+                return false;
+            }
+        } catch (...) {
+            std::cerr << "Exception: cannot read vector modified_files from file " << path
+                      << std::endl;
             return false;
         }
 
@@ -200,6 +247,15 @@ struct Commit {
         }
         std::cout << std::endl;
     }
+
+    void
+    get_tracked_files_hash_lookup(std::unordered_map<std::string, std::string> &dest) {
+        dest.reserve(tracked_files.size());
+        for (const auto &file : tracked_files) {
+            dest.emplace(file.path, file.hash);
+        }
+        return;
+    }
 };
 
 std::string get_current_commit_id() {
@@ -212,6 +268,7 @@ std::string get_current_commit_id() {
     std::getline(head, line);
     return line;
 }
+
 std::unordered_set<std::string> get_tracked_files() {
     std::ifstream idx(index_file);
     if (!idx) {
@@ -232,6 +289,7 @@ std::unordered_set<std::string> get_tracked_files() {
     }
     return result;
 }
+
 std::unordered_set<std::string> get_staged_files() {
     std::ifstream stage(stage_file);
     if (!stage) {
@@ -252,108 +310,176 @@ std::unordered_set<std::string> get_staged_files() {
     }
     return result;
 }
-/* TODO */
-/* Перевести на стейдж */
-Commit gen_commit(const std::string &author, const std::string &msg) {
-    Commit commit;
-    commit.parent_id = get_current_commit_id();
-    commit.author = author;
-    commit.message = msg;
-    commit.timestamp = std::time(nullptr);
 
-    // Загружаем предыдущий коммит (если есть)
-    Commit prev_commit;
-    if (!commit.parent_id.empty()) {
-        if (!prev_commit.load_from_file(commits_dir / (commit.parent_id + ".bin"))) {
-            std::cerr << "Error: cannot load commit "
-                      << commits_dir / (commit.parent_id + ".bin") << std::endl;
+std::unordered_set<std::string> collect_all_files(const fs::path &root) {
+
+    std::error_code err;
+    std::unordered_set<std::string> res;
+
+    for (const auto &entry : fs::recursive_directory_iterator(
+             root, fs::directory_options::skip_permission_denied, err)) {
+        if (err) {
+            std::cerr << err.message() << std::endl;
+            err.clear();
+            continue;
         }
-    }
+        if (!fs::is_regular_file(entry)) {
+            continue;
+        }
+        fs::path rel_path;
 
-    // Собираем снимок текущих staged файлов
-    std::unordered_set<std::string> staged = get_staged_files();
-    std::unordered_set<std::string> tracked = get_tracked_files();
+        rel_path = fs::relative(entry.path(), root, err);
 
-    for (auto &path : tracked) {
-        CommitFile cf;
-        cf.path = path;
-        cf.hash = xxhash_file(current_path / path);
+        if (err) {
+            std::cerr << err.message() << std::endl;
+            err.clear();
+            continue;
+        }
 
-        fs::path obj_path = objects_dir / cf.hash;
-        if (!fs::exists(obj_path)) {
-            if (!compress_file(current_path / cf.path, obj_path)) {
-                std::cerr << "Error: cannor compress file " << current_path / cf.path
-                          << " to " << obj_path << std::endl;
+        if (!rel_path.empty()) {
+            if (rel_path.begin()->string() == ".shit") {
+                continue;
             }
-        }
-        commit.tracked_files.push_back(cf);
-    }
-
-    // Сравнение со старым коммитом
-    for (auto &newf : commit.tracked_files) {
-        auto it = std::find_if(
-            prev_commit.tracked_files.begin(), prev_commit.tracked_files.end(),
-            [&](const CommitFile &pf) { return pf.path == newf.path; });
-
-        if (it == prev_commit.tracked_files.end()) {
-            commit.added_files.push_back(newf.path);
-        } else if (it->hash != newf.hash) {
-            CommitFileChange ch;
-            ch.hash_before = it->hash;
-            ch.hash_after = newf.hash;
-            ch.path = newf.path;
-
-            decompress_file(objects_dir / it->hash, objects_dir / "tmp.bin");
-
-            std::fstream tmp(objects_dir / "tmp.bin", std::ios::binary);
-            std::fstream f(newf.path, std::ios::binary);
-
-            auto n1 = fs::file_size(objects_dir / "tmp.bin"),
-                 n2 = fs::file_size(newf.path);
-
-            std::vector<char> old_file(n1);
-            tmp.read(old_file.data(), n1);
-
-            std::vector<char> new_file(n2);
-            f.read(new_file.data(), n2);
-
-            ch.diff_ops = myers_diff(old_file, new_file);
-
-            /* сериализуем диифф */
-            write_diff((diffs_dir / (ch.hash_before + ".diff")).string(), ch.diff_ops);
-
-            commit.modified_files.push_back(ch);
+            res.emplace(rel_path.string());
         }
     }
-
-    for (auto &oldf : prev_commit.tracked_files) {
-        auto it =
-            std::find_if(commit.tracked_files.begin(), commit.tracked_files.end(),
-                         [&](const CommitFile &nf) { return nf.path == oldf.path; });
-
-        if (it == commit.tracked_files.end()) {
-            commit.deleted_files.push_back(oldf.path);
-        }
-    }
-
-    /* новый хэш = хэш автор + мессага + timestamp */
-    std::string content =
-        commit.author + commit.message + std::to_string(commit.timestamp);
-    commit.id = xxhash_bytes(content.c_str(), content.size());
-
-    // сериализация
-    fs::path commit_file = commits_dir / (commit.id + ".bin");
-
-    if (!commit.write_to_file(commit_file)) {
-        std::cerr << "Error: cannot write commit to file " << commit_file << std::endl;
-    }
-    // обновляем HEAD
-    std::ofstream(head_file, std::ios::trunc) << commit.id;
-
-    return commit;
+    return res;
 }
 
-[[maybe_unused]] std::pair<bool, Commit> __new__gen_commit(const std::string &author,
+std::pair<bool, std::vector<DiffOp>>
+create_diff_file(const fs::path &compressed_file_path, const fs::path &modified_file_path,
+                 const fs::path &diff_file_dest) {
+    std::vector<DiffOp> diff_ops;
+
+    std::vector<char> old_data, new_data;
+
+    decompress_file(compressed_file_path, objects_dir / "tmp.bin");
+
+    try {
+        std::ifstream f_old(objects_dir / "tmp.bin", std::ios::binary);
+        std::ifstream f_new(modified_file_path, std::ios::binary);
+
+        if (f_old && f_new) {
+            old_data.assign(std::istreambuf_iterator<char>(f_old), {});
+            new_data.assign(std::istreambuf_iterator<char>(f_new), {});
+        }
+    } catch (...) {
+        std::cerr << "Error: failed to read file contents for diff: "
+                  << modified_file_path << std::endl;
+    }
+
+    diff_ops = myers_diff(old_data, new_data);
+
+    write_diff(diff_file_dest.string() + ".diff", diff_ops);
+
+    return {true, diff_ops};
+}
+
+void update_working_directory_state(
+    std::unordered_set<std::string> &tracked, std::unordered_set<std::string> &staged,
+    const std::unordered_set<std::string> &all_files,
+    const std::unordered_map<std::string, std::string> &prev_commit_lookup) {
+
+    for (const auto &file : all_files) {
+        if (tracked.find(file) == tracked.end()) {
+            tracked.emplace(file);
+            staged.emplace(file);
+        }
+    }
+
+    std::vector<std::string> to_delete;
+    for (const auto &file : tracked) {
+        if (all_files.find(file) == all_files.end())
+            to_delete.push_back(file);
+    }
+    for (const auto &file : to_delete) {
+        tracked.erase(file);
+        staged.emplace(file);
+    }
+    to_delete.clear();
+
+    for (const auto &file : staged) {
+        if (tracked.find(file) == tracked.end() &&
+            prev_commit_lookup.find(file) == prev_commit_lookup.end()) {
+            to_delete.push_back(file);
+        }
+    }
+    for (const auto &file : to_delete) {
+        staged.erase(file);
+    }
+
+    for (const auto &file : tracked) {
+        if (prev_commit_lookup.find(file) != prev_commit_lookup.end() &&
+            prev_commit_lookup.at(file) != xxhash_file(current_path / file)) {
+            staged.emplace(file);
+        }
+    }
+}
+
+void update_commit_diff_state(
+    Commit &commit, const std::unordered_set<std::string> &tracked,
+    const std::unordered_set<std::string> &staged,
+    const std::unordered_map<std::string, std::string> &prev_commit_lookup,
+    const fs::path &root, const fs::path &_objects_dir, const fs::path &_diffs_dir) {
+    for (const auto &file : staged) {
+
+        if (prev_commit_lookup.find(file) != prev_commit_lookup.end()) {
+            if (tracked.find(file) == tracked.end()) {
+                commit.deleted_files.push_back(file);
+            } else {
+                if (std::string hash = xxhash_file(root / file);
+                    hash != prev_commit_lookup.at(file)) {
+
+                    auto [success, diff_ops] =
+                        create_diff_file(_objects_dir / prev_commit_lookup.at(file),
+                                         root / file, _diffs_dir / hash);
+                    if (!success) {
+                        // TODO: сообщение об ошибке
+                    } else {
+                        commit.modified_files.emplace_back(
+                            file, prev_commit_lookup.at(file), hash, diff_ops);
+                    }
+                }
+            }
+        } else {
+            commit.added_files.push_back(file);
+        }
+    }
+}
+
+void update_commit_tracked_files_and_compress(
+    Commit &commit, const std::unordered_set<std::string> &tracked,
+    const std::unordered_set<std::string> &staged,
+    const std::unordered_map<std::string, std::string> &prev_commit_lookup,
+    const fs::path &root, const fs::path &_objects_dir) {
+
+    for (const auto &file : tracked) {
+        CommitFile cf;
+        cf.path = file;
+
+        if (staged.find(file) != staged.end()) {
+            cf.hash = xxhash_file(root / file);
+
+            auto obj_path = _objects_dir / cf.hash;
+            if (!fs::exists(obj_path)) {
+                compress_file(root / file, obj_path);
+            }
+        } else {
+            if (prev_commit_lookup.find(file) != prev_commit_lookup.end()) {
+                cf.hash = prev_commit_lookup.at(file);
+            } else {
+                cf.hash = xxhash_file(current_path / file);
+                fs::path obj_path = _objects_dir / cf.hash;
+                if (!fs::exists(obj_path))
+                    compress_file(root / file, obj_path);
+            }
+        }
+
+        commit.tracked_files.push_back(cf);
+    }
+}
+
+std::pair<bool, Commit> gen_commit(const std::string &author,
                                           const std::string &msg) {
     std::string prev_commit_id = get_current_commit_id();
     Commit prev_commit;
@@ -365,140 +491,30 @@ Commit gen_commit(const std::string &author, const std::string &msg) {
         }
     }
 
+    std::unordered_map<std::string, std::string> prev_hash;
+    prev_commit.get_tracked_files_hash_lookup(prev_hash);
+
     Commit commit;
     commit.author = author;
     commit.message = msg;
     commit.timestamp = std::time(nullptr);
 
-    std::unordered_set<std::string> all_files = {}; // TODO - get_all_files();
-    for (const auto &entry : fs::recursive_directory_iterator(current_path)) {
-        if (fs::is_directory(entry.path())) {
-            continue;
-        }
-        if (entry.path().string().find(".shit") != std::string::npos) {
-            continue;
-        }
-        all_files.emplace(fs::relative(entry.path(), current_path).string());
+    if(!prev_commit_id.empty()){
+        commit.parent_id = prev_commit_id;
     }
 
+    std::unordered_set<std::string> all_files = collect_all_files(current_path);
     std::unordered_set<std::string> staged = get_staged_files();
     std::unordered_set<std::string> tracked = get_tracked_files();
 
-    for (const auto &file : all_files) {
-        if (tracked.find(file) == tracked.end()) {
-            tracked.emplace(file);
-            staged.emplace(file);
-        }
-    }
+    update_working_directory_state(tracked, staged, all_files, prev_hash);
 
-    std::vector<std::string> __to_delete = {};
-    for (const auto &file : tracked) {
-        if (all_files.find(file) == all_files.end()) {
-            __to_delete.push_back(file);
-        }
-    }
-    for (const auto &file : __to_delete) {
-        tracked.erase(file);
-        staged.emplace(file);
-    }
+    update_commit_diff_state(commit, tracked, staged, prev_hash, current_path,
+                             objects_dir, diffs_dir);
 
-    for (const auto &file : staged) {
-        auto it = std::find_if(prev_commit.tracked_files.begin(),
-                               prev_commit.tracked_files.end(),
-                               [&file](const CommitFile &cf) { return cf.path == file; });
-        if (it != prev_commit.tracked_files.end()) {
-            // Удалённый файл
-            if (tracked.find(it->path) == tracked.end()) {
-                commit.deleted_files.push_back(it->path);
-            }
-            // возможно модифицированный файл
-            else {
-                if (std::string hash = xxhash_file(current_path / it->path);
-                    hash != it->hash) {
+    update_commit_tracked_files_and_compress(commit, tracked, staged, prev_hash,
+                                             current_path, objects_dir);
 
-                    /* TODO */
-                    CommitFileChange ch;
-                    ch.path = it->path;
-                    ch.hash_before = it->hash;
-                    ch.hash_after = hash;
-
-                    // Убедимся, что объект старой версии существует
-                    fs::path old_obj = objects_dir / it->hash;
-                    if (!fs::exists(old_obj)) {
-                        std::cerr << "Warning: missing object for " << it->path
-                                  << std::endl;
-                        // Можем пропустить дифф, но всё же добавим запись
-                    }
-
-                    // Сжимаем новую версию, если её ещё нет
-                    fs::path new_obj = objects_dir / hash;
-                    if (!fs::exists(new_obj)) {
-                        if (!compress_file(current_path / it->path, new_obj)) {
-                            std::cerr << "Error: cannot compress file " << it->path
-                                      << std::endl;
-                        }
-                    }
-                    // --- читаем обе версии в память ---
-                    std::vector<char> old_data, new_data;
-                    try {
-                        std::ifstream f_old(old_obj, std::ios::binary);
-                        std::ifstream f_new(current_path / it->path, std::ios::binary);
-
-                        if (f_old && f_new) {
-                            old_data.assign(std::istreambuf_iterator<char>(f_old), {});
-                            new_data.assign(std::istreambuf_iterator<char>(f_new), {});
-                        }
-                    } catch (...) {
-                        std::cerr << "Error: failed to read file contents for diff: "
-                                  << it->path << std::endl;
-                    }
-
-                    // --- создаём diff ---
-                    ch.diff_ops = myers_diff(old_data, new_data);
-
-                    // --- сериализуем diff ---
-                    write_diff((diffs_dir / (ch.hash_before + ".diff")).string(),
-                               ch.diff_ops);
-
-                    // --- добавляем в commit ---
-                    commit.modified_files.push_back(ch);
-                }
-            }
-        } else {
-            commit.added_files.push_back(file);
-        }
-    }
-
-    commit.tracked_files = {}; /* TODO */
-    std::unordered_map<std::string, std::string> prev_hash;
-    prev_hash.reserve(prev_commit.tracked_files.size());
-    for (const auto &cf : prev_commit.tracked_files)
-        prev_hash[cf.path] = cf.hash;
-
-    for (const auto &file : tracked) {
-        CommitFile cf;
-        cf.path = file;
-
-        if (staged.find(file) != staged.end()) {
-            cf.hash = xxhash_file(current_path / file);
-            auto obj_path = objects_dir / cf.hash;
-            if (!fs::exists(obj_path)) {
-                compress_file(current_path / file, obj_path);
-            }
-        } else {
-            /* Чекаем в prev_commit */
-            if (prev_hash.find(file) != prev_hash.end()) {
-                cf.hash = prev_hash.at(file);
-            } else {
-                cf.hash = xxhash_file(current_path / file);
-                fs::path obj_path = objects_dir / cf.hash;
-                if (!fs::exists(obj_path))
-                    compress_file(current_path / file, obj_path);
-            }
-        }
-
-        commit.tracked_files.push_back(cf);
-    }
     std::string content =
         commit.author + commit.message + std::to_string(commit.timestamp);
 
@@ -520,6 +536,7 @@ Commit gen_commit(const std::string &author, const std::string &msg) {
 bool compare_commits(const Commit &a, const Commit &b) {
     return a.timestamp < b.timestamp;
 }
+
 std::set<Commit, bool (*)(const Commit &, const Commit &)> commit_history() {
     std::set<Commit, bool (*)(const Commit &, const Commit &)> history(compare_commits);
     Commit c;
@@ -533,3 +550,5 @@ std::set<Commit, bool (*)(const Commit &, const Commit &)> commit_history() {
     }
     return history;
 }
+
+#endif // COMMIT_HPP

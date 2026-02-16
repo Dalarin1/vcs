@@ -1,3 +1,6 @@
+#ifndef SHIT_DIFF2
+#define SHIT_DIFF2
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -13,19 +16,16 @@ struct DiffOp {
     uint8_t byte;
 
     static bool _elem_writer(const DiffOp &diffop, std::ofstream &file) {
-        return !file.write(reinterpret_cast<const char *>(&diffop.type), sizeof(EditType))
-                    .fail() &&
-               !file.write(reinterpret_cast<const char *>(&diffop.pos), sizeof(uint32_t))
-                    .fail() &&
-               !file.write(reinterpret_cast<const char *>(&diffop.byte), sizeof(uint8_t))
-                    .fail();
+        return file.write(reinterpret_cast<const char *>(&diffop.type),
+                          sizeof(EditType)) &&
+               file.write(reinterpret_cast<const char *>(&diffop.pos),
+                          sizeof(uint32_t)) &&
+               file.write(reinterpret_cast<const char *>(&diffop.byte), sizeof(uint8_t));
     }
     static bool _elem_reader(DiffOp &diffop, std::ifstream &file) {
-        return !file.read(reinterpret_cast<char *>(&diffop.type), sizeof(EditType))
-                    .fail() &&
-               !file.read(reinterpret_cast<char *>(&diffop.pos), sizeof(uint32_t))
-                    .fail() &&
-               !file.read(reinterpret_cast<char *>(&diffop.byte), sizeof(uint8_t)).fail();
+        return file.read(reinterpret_cast<char *>(&diffop.type), sizeof(EditType)) &&
+               file.read(reinterpret_cast<char *>(&diffop.pos), sizeof(uint32_t)) &&
+               file.read(reinterpret_cast<char *>(&diffop.byte), sizeof(uint8_t));
     }
 };
 
@@ -223,3 +223,5 @@ void print_diff_colored(const std::vector<DiffOp> &diff) {
     }
     std::cout << "---- DIFF END ----\n";
 }
+
+#endif // SHIT_DIFF2

@@ -1,3 +1,6 @@
+#ifndef SHIT_UTILS
+#define SHIT_UTILS
+
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -311,21 +314,31 @@ bool read_vector_from_file(std::vector<T> &vec, std::ifstream &file,
                   "ElemReader must return bool");
 
     size_t size = 0;
-    file.read(reinterpret_cast<char *>(&size), sizeof(size_t));
+    if (!file.read(reinterpret_cast<char *>(&size), sizeof(size_t))) {
+        std::cerr << "Error: cannot read vector size"  << std::endl;
+        return false;
+    }
 
     if (size > vec.max_size()) {
+        std::cerr << "Error: size > vector::max_size"  << std::endl;
         return false;
     }
-    vec.resize(size);
+    try {
+        vec.resize(size);
+    } catch (std::exception& e) {
+        std::cerr << "Exception: " << e.what() << std::endl;
+        vec.clear();
+        return false;
+    }
 
-    if (file.fail()) {
-        return false;
-    }
     for (auto &i : vec) {
         if (!read_elem(i, file)) {
+            std::cerr << "Error: read_elem returned false"  << std::endl;
             return false;
         }
     }
 
     return true;
 }
+
+#endif // SHIT_UTILS
